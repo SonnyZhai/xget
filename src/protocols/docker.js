@@ -207,6 +207,16 @@ export function normalizeRegistryApiPath(platformKey, apiPath) {
 }
 
 /**
+ * Registry used to validate credentials for scope-less token requests.
+ *
+ * `docker login <host>` probes the realm with only a `service` parameter, so neither the
+ * path nor the scope reveals which upstream registry the credential belongs to. Without a
+ * fallback the probe fails and the credential is never stored, which blocks every
+ * authenticated pull. This deployment proxies GHCR, so scope-less probes validate there.
+ */
+const DEFAULT_AUTH_PLATFORM = 'cr-ghcr';
+
+/**
  * Resolves the target registry and scope for Docker auth proxy requests.
  * @param {URL} url
  * @param {{ [key: string]: string }} platforms
@@ -243,6 +253,10 @@ function resolveDockerAuthTarget(url, platforms) {
       repoPath = normalizeRepoPath(platformKey, repoPath);
       upstreamScope = repoPath ? `repository:${repoPath}:${parts.slice(2).join(':')}` : scope;
     }
+  }
+
+  if (!platformKey && !scope && platforms[DEFAULT_AUTH_PLATFORM]) {
+    platformKey = DEFAULT_AUTH_PLATFORM;
   }
 
   if (!platformKey || !platforms[platformKey]) {

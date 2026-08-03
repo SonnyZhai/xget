@@ -134,17 +134,20 @@ describe('Worker regression coverage', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
-  it('returns Docker registry version metadata for /v2/ probes', async () => {
+  it('challenges /v2/ probes so Docker clients perform the token exchange', async () => {
     const response = await worker.fetch(
       new Request('https://example.com/v2/'),
       {},
       executionContext
     );
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(401);
     expect(response.headers.get('Docker-Distribution-Api-Version')).toBe('registry/2.0');
+    expect(response.headers.get('WWW-Authenticate')).toBe(
+      'Bearer realm="https://example.com/v2/auth",service="Xget"'
+    );
     expect(response.headers.get('X-Performance-Metrics')).toBeNull();
-    expect(await response.text()).toBe('{}');
+    expect(JSON.parse(await response.text()).errors[0].code).toBe('UNAUTHORIZED');
   });
 
   it('redirects unknown platforms and bare platform prefixes to the homepage', async () => {

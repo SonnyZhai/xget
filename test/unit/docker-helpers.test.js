@@ -112,6 +112,34 @@ describe('Docker helper coverage', () => {
     );
   });
 
+  it('resolves scope-less login probes against the default registry', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('', {
+          status: 401,
+          headers: { 'WWW-Authenticate': 'Bearer realm="https://ghcr.io/token",service="ghcr.io"' }
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response('{"token":"issued"}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
+
+    // `docker login <host>` probes the realm with no scope at all.
+    const request = new Request('https://example.com/v2/auth?service=Xget', {
+      headers: { Authorization: 'Basic dXNlcjp0b2tlbg==' }
+    });
+    const response = await handleDockerAuth(request, new URL(request.url), CONFIG);
+
+    expect(response.status).toBe(200);
+    expect(String(fetchSpy.mock.calls[0][0])).toContain('ghcr.io');
+    const tokenHeaders = new Headers(fetchSpy.mock.calls[1][1]?.headers);
+    expect(tokenHeaders.get('Authorization')).toBe('Basic dXNlcjp0b2tlbg==');
+  });
+
   it('forwards upstream auth responses that are not challenges', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('already-authorized', {

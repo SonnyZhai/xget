@@ -8,7 +8,7 @@
  * (at your option) any later version.
  */
 
-import { handleDockerAuth } from '../protocols/docker.js';
+import { handleDockerAuth, responseUnauthorized } from '../protocols/docker.js';
 import { finalizeResponse } from '../response/finalize-response.js';
 import {
   createHomepageRedirect,
@@ -60,14 +60,20 @@ export async function handleRequest(request, env, ctx) {
       }
     }
 
-    // Handle Docker API version check
+    // Handle Docker API version check.
+    //
+    // The registry ping must advertise a Bearer challenge. Docker's client seeds its
+    // challenge manager from this response alone: an unconditional 200 makes it treat
+    // the registry as anonymous, so it never runs the token exchange and every private
+    // pull ends in `denied`, while `docker login` reports success without validating the
+    // credential at all. Public pulls keep working either way, because the token endpoint
+    // issues an anonymous token when the client supplies no credential.
     else if (isDocker && (url.pathname === '/v2/' || url.pathname === '/v2')) {
-      const headers = new Headers({
-        'Docker-Distribution-Api-Version': 'registry/2.0',
-        'Content-Type': 'application/json'
-      });
+      const challenge = responseUnauthorized(url, '');
+      const headers = new Headers(challenge.headers);
+      headers.set('Docker-Distribution-Api-Version', 'registry/2.0');
       addSecurityHeaders(headers);
-      response = new Response('{}', { status: 200, headers });
+      response = new Response(await challenge.text(), { status: 401, headers });
     }
     // Redirect root path or invalid platforms to GitHub repository
     else if (url.pathname === '/' || url.pathname === '') {

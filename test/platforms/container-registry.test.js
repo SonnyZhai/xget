@@ -3,22 +3,28 @@ import { describe, expect, it } from 'vitest';
 
 describe('Container Registry Support', () => {
   describe('Docker API Version Check', () => {
-    it('should handle /v2/ endpoint correctly', async () => {
+    it('should challenge /v2/ endpoint so clients authenticate', async () => {
       const response = await SELF.fetch('https://example.com/v2/');
 
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(401);
       expect(response.headers.get('Docker-Distribution-Api-Version')).toBe('registry/2.0');
       expect(response.headers.get('Content-Type')).toBe('application/json');
+      expect(response.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="https://example.com/v2/auth",service="Xget"'
+      );
 
-      const body = await response.text();
-      expect(body).toBe('{}');
+      const body = JSON.parse(await response.text());
+      expect(body.errors[0].code).toBe('UNAUTHORIZED');
     });
 
-    it('should handle /v2 endpoint correctly', async () => {
+    it('should challenge /v2 endpoint so clients authenticate', async () => {
       const response = await SELF.fetch('https://example.com/v2');
 
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(401);
       expect(response.headers.get('Docker-Distribution-Api-Version')).toBe('registry/2.0');
+      expect(response.headers.get('WWW-Authenticate')).toBe(
+        'Bearer realm="https://example.com/v2/auth",service="Xget"'
+      );
     });
   });
 
