@@ -298,6 +298,85 @@ export function responseUnauthorized(url, platform) {
 }
 
 /**
+ * Reads the OAuth2 form body that containerd-based clients POST to the token endpoint.
+ *
+ * Docker's containerd resolver prefers the OAuth2 grant over the Basic-auth GET flow, and
+ * it carries `scope`, `service` and the credentials in the body rather than in the query
+ * string and `Authorization` header. Ignoring the body makes every authenticated request
+ * look anonymous upstream, which private repositories answer with 403 — a status the
+ * client does not retry, unlike 401/404/405.
+ * @param {Request} request
+ * @returns {Promise<URLSearchParams | null>} Parsed form, or null when not an OAuth2 POST.
+ */
+async function readOAuthForm(request) {
+  if (request.method !== 'POST') {
+    return null;
+  }
+
+  const contentType = request.headers.get('Content-Type') || '';
+  if (!contentType.includes('application/x-www-form-urlencoded')) {
+    return null;
+  }
+
+  try {
+    return new URLSearchParams(await request.text());
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Builds a Basic credential from OAuth2 form fields.
+ * @param {URLSearchParams | null} form
+ * @returns {string} Authorization header value, or an empty string when unavailable.
+ */
+function basicAuthorizationFromForm(form) {
+  if (!form) {
+    return '';
+  }
+
+  const username = form.get('username');
+  const password = form.get('password');
+  if (!username || !password) {
+    return '';
+  }
+
+  try {
+    return `Basic ${globalThis.btoa(`${username}:${password}`)}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Adds the `access_token` alias OAuth2 clients require.
+ *
+ * Registry token services answer the Basic-auth GET flow with `token`, but the OAuth2
+ * grant is specified to return `access_token`; containerd rejects a response carrying
+ * only the former. Non-success responses pass through untouched.
+ * @param {Response} response
+ * @returns {Promise<Response>} Response carrying both token fields when applicable.
+ */
+async function withOAuthAccessToken(response) {
+  if (!response.ok) {
+    return response;
+  }
+
+  const token = await readRegistryTokenResponse(response.clone());
+  if (!token) {
+    return response;
+  }
+
+  const headers = new Headers(response.headers);
+  headers.set('Content-Type', 'application/json');
+  headers.delete('Content-Length');
+  return new Response(JSON.stringify({ token, access_token: token }), {
+    status: response.status,
+    headers
+  });
+}
+
+/**
  * Handles the special /v2/auth endpoint for Docker authentication.
  *
  * Proxies generation of auth tokens by negotiating with the upstream registry.
@@ -307,9 +386,20 @@ export function responseUnauthorized(url, platform) {
  * @returns {Promise<Response>} The response (token or error)
  */
 export async function handleDockerAuth(request, url, config) {
+  const oauthForm = await readOAuthForm(request);
+  const authUrl = new URL(url);
+  if (oauthForm) {
+    for (const parameter of ['scope', 'service']) {
+      const value = oauthForm.get(parameter);
+      if (value) {
+        authUrl.searchParams.set(parameter, value);
+      }
+    }
+  }
+
   let target;
   try {
-    target = resolveDockerAuthTarget(url, config.PLATFORMS);
+    target = resolveDockerAuthTarget(authUrl, config.PLATFORMS);
   } catch (error) {
     // Log internal error details server-side without exposing them to the client
     console.error('Failed to resolve Docker auth target:', error);
@@ -318,7 +408,8 @@ export async function handleDockerAuth(request, url, config) {
   }
 
   const upstreamUrl = config.PLATFORMS[target.platformKey];
-  const authorization = request.headers.get('Authorization');
+  const authorization =
+    request.headers.get('Authorization') || basicAuthorizationFromForm(oauthForm);
 
   // 1. Fetch the upstream root (v2) to get the proper realm and service
   // We use the upstream URL + /v2/
@@ -342,5 +433,11 @@ export async function handleDockerAuth(request, url, config) {
   const wwwAuthenticate = parseAuthenticate(authenticateStr);
 
   // 3. Fetch the token from the upstream realm
-  return await fetchToken(wwwAuthenticate, target.upstreamScope, authorization || '');
+  const tokenResponse = await fetchToken(
+    wwwAuthenticate,
+    target.upstreamScope,
+    authorization || ''
+  );
+
+  return oauthForm ? await withOAuthAccessToken(tokenResponse) : tokenResponse;
 }

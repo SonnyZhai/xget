@@ -140,6 +140,48 @@ describe('Docker helper coverage', () => {
     expect(tokenHeaders.get('Authorization')).toBe('Basic dXNlcjp0b2tlbg==');
   });
 
+  it('authenticates OAuth2 POST grants using credentials from the form body', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('', {
+          status: 401,
+          headers: { 'WWW-Authenticate': 'Bearer realm="https://ghcr.io/token",service="ghcr.io"' }
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response('{"token":"issued"}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
+
+    // containerd posts scope, service and credentials in the body, not the query/header.
+    const body = new URLSearchParams({
+      grant_type: 'password',
+      service: 'Xget',
+      client_id: 'containerd-client',
+      scope: 'repository:cr/ghcr/owner/app:pull',
+      username: 'user',
+      password: 'token'
+    });
+    const request = new Request('https://example.com/cr/ghcr/v2/auth', {
+      method: 'POST',
+      body: body.toString(),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    });
+
+    const response = await handleDockerAuth(request, new URL(request.url), CONFIG);
+
+    expect(response.status).toBe(200);
+    // The cr/ghcr prefix must be stripped before the scope reaches the upstream registry.
+    expect(String(fetchSpy.mock.calls[1][0])).toContain('scope=repository%3Aowner%2Fapp%3Apull');
+    const tokenHeaders = new Headers(fetchSpy.mock.calls[1][1]?.headers);
+    expect(tokenHeaders.get('Authorization')).toBe(`Basic ${globalThis.btoa('user:token')}`);
+    // OAuth2 clients read access_token; the Basic-auth GET flow returns only token.
+    expect(await response.json()).toEqual({ token: 'issued', access_token: 'issued' });
+  });
+
   it('forwards upstream auth responses that are not challenges', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response('already-authorized', {
